@@ -168,6 +168,52 @@ static u32 s31_flash_read_sr(void *chip)
 	return (sr_lo & 0x00FFU) | (sr_hi & 0xFF00U);
 }
 
+#define SPI1_MOSI_DLEN             (SPI1_BASE + 0x24U)
+#define SPI1_W0                    (SPI1_BASE + 0x58U)
+#define USER_USR_COMMAND           BIT(31)
+#define USER_USR_MOSI              BIT(27)
+
+/* Run one single-line command on SPIMEM1, with an optional data byte out. */
+static void s31_flash_cmd_out(u8 cmd, bool has_data, u8 data)
+{
+	u32 guard = 1000000;
+
+	writel(USER_USR_COMMAND | (has_data ? USER_USR_MOSI : 0),
+	       (void *)SPI1_USER);
+	writel(0, (void *)SPI1_USER1);
+	writel(USR2_CMD_BITLEN_8 | cmd, (void *)SPI1_USER2);
+	if (has_data) {
+		writel(7, (void *)SPI1_MOSI_DLEN);	/* 8 bits */
+		writel(data, (void *)SPI1_W0);
+	}
+	writel(CMD_USR, (void *)SPI1_CMD);
+	while ((readl((void *)SPI1_CMD) & CMD_USR) && --guard)
+		;
+}
+
+/*
+ * Write status register 2 on its own: WREN (0x06), then WRSR2 (0x31) with
+ * one byte. Flash parts such as the GigaDevice 32 MB GD25Q256 (JEDEC c8 40 19)
+ * ignore the two-byte WRSR (0x01) the ROM helper sends, so QE never sets and
+ * the cache read path stays in DIO at 40 MHz, about 4x slower.
+ */
+static void s31_flash_write_sr2(void *chip, u8 sr2)
+{
+	u32 o_user  = readl((void *)SPI1_USER);
+	u32 o_user1 = readl((void *)SPI1_USER1);
+	u32 o_user2 = readl((void *)SPI1_USER2);
+	u32 o_dlen  = readl((void *)SPI1_MOSI_DLEN);
+
+	esp_rom_spiflash_wait_idle(chip);
+	s31_flash_cmd_out(0x06, false, 0);
+	s31_flash_cmd_out(0x31, true, sr2);
+	writel(o_user,  (void *)SPI1_USER);
+	writel(o_user1, (void *)SPI1_USER1);
+	writel(o_user2, (void *)SPI1_USER2);
+	writel(o_dlen,  (void *)SPI1_MOSI_DLEN);
+	esp_rom_spiflash_wait_idle(chip);
+}
+
 void s31_spl_flash_reconfig_qio(void)
 {
 	void *chip = *(void **)rom_spiflash_legacy_data;
@@ -186,6 +232,11 @@ void s31_spl_flash_reconfig_qio(void)
 		esp_rom_spiflash_write_status(chip, sr | FLASH_SR_QE_BIT);
 		esp_rom_spiflash_wait_idle(chip);
 		sr = s31_flash_read_sr(chip);
+		if (!(sr & FLASH_SR_QE_BIT)) {
+			/* 16-bit WRSR not taken: write SR2 separately. */
+			s31_flash_write_sr2(chip, ((sr | FLASH_SR_QE_BIT) >> 8) & 0xFFU);
+			sr = s31_flash_read_sr(chip);
+		}
 		if (!(sr & FLASH_SR_QE_BIT)) {
 			printf("flash-qio: QE set failed, staying DIO\n");
 			return;
