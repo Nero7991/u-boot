@@ -23,11 +23,11 @@
 	"bootm_size=0x1000000\0" \
 	"kernel_addr=0x40400000\0" \
 	"fdt_addr=0x40200000\0" \
-	"bootargsnor=earlycon=sbi console=ttyS0 " \
+	"bootargsnor=earlycon=sbi console=ttyS0 console=ttyGS1 " \
 		"root=mtd:rootfs rootfstype=jffs2 rw swiotlb=128\0" \
-	"bootargsxip=earlycon=sbi console=ttyS0 " \
+	"bootargsxip=earlycon=sbi console=ttyS0 console=ttyGS1 " \
 		"root=mtd:rootfs rootfstype=cramfs ro swiotlb=128\0" \
-	"bootargssd=earlycon=sbi console=ttyS0 " \
+	"bootargssd=earlycon=sbi console=ttyS0 console=ttyGS1 " \
 		"root=/dev/mmcblk0p2 rootfstype=ext4 rootwait rw " \
 		"swiotlb=128\0" \
 	"fitboot=setenv bootargs ${bootargsnor}; " \
