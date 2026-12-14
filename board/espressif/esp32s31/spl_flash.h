@@ -8,5 +8,6 @@
 int s31_spl_flash_map(u32 vaddr, u32 paddr, u32 size);
 void s31_spl_pma_psram_rwx(void);
 void s31_spl_flash_reconfig_qio(void);
+void s31_spl_flash_map_above_16m(u32 vaddr, u32 paddr);
 
 #endif /* _S31_SPL_FLASH_H_ */

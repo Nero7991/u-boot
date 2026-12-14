@@ -73,6 +73,11 @@ void spl_board_init(void)
 	 * safe here because the SPL runs from uncached HP-RAM.
 	 */
 	s31_spl_flash_reconfig_qio();
+	/* On a part larger than 16 MB, switch the cache to 4-byte address
+	 * reads and map the rest of it, so flash 0x1100000 and up continue
+	 * the window at 0x41000000. The first 16 MB keep their addresses.
+	 */
+	s31_spl_flash_map_above_16m(0x41000000, 0x1100000);
 	if (psram_init())
 		puts("spl: psram_init failed\n");
 

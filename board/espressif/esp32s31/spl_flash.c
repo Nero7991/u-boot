@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <asm/io.h>
 #include <linux/bitops.h>
+#include <linux/kernel.h>
 #include <linux/types.h>
 #include <asm/arch-esp32s31/rom.h>
 
@@ -214,6 +215,9 @@ static void s31_flash_write_sr2(void *chip, u8 sr2)
 	esp_rom_spiflash_wait_idle(chip);
 }
 
+/* Read mode the cache controller was left in: quad I/O or the ROM's dual I/O. */
+static bool s31_flash_is_qio;
+
 void s31_spl_flash_reconfig_qio(void)
 {
 	void *chip = *(void **)rom_spiflash_legacy_data;
@@ -299,5 +303,111 @@ void s31_spl_flash_reconfig_qio(void)
 		return;
 	}
 
+	s31_flash_is_qio = true;
 	printf("flash-qio: QIO @ 80 MHz enabled\n");
+}
+
+/*
+ * Flash above 16 MB.
+ *
+ * The ROM and the QIO setup above leave the cache controller reading with a
+ * 3-byte address (EBh or BBh). With that, an MMU entry that points at or
+ * above flash 0x1000000 reads flash 0x000000 again: on a 32 MB part the top
+ * megabyte of the 16 MB window was an alias of the SPL's own megabyte.
+ *
+ * Switch the cache read command to the 4-byte-address opcode of the same
+ * read mode (ECh quad I/O, BCh dual I/O), the way ESP-IDF's
+ * bootloader_flash_32bits_address_map_enable() does, through the same ROM
+ * call. These opcodes take four address bytes whatever address mode the
+ * flash is in, so nothing is written to the flash and its state is left
+ * alone: the ROM and esptool keep working with 3-byte commands after any
+ * reset. Then map the rest of the part behind the 16 MB the caller mapped.
+ *
+ * Guarded like the QIO switch: words in the already mapped 16 MB are read
+ * before and after, and on any difference the registers are put back and
+ * nothing more is mapped, so an image that fits in 16 MB still boots.
+ */
+#define SPI0_MISC                  (SPI0_BASE + 0xD4U)
+
+#define FLASH_CMD_FASTRD_QIO_4B    0xECU
+#define FLASH_CMD_FASTRD_DIO_4B    0xBCU
+/* Dummy lengths as ESP-IDF passes them: the mode byte counts as dummy. */
+#define FLASH_QIO_DUMMY_BITLEN     6U
+#define FLASH_DIO_DUMMY_BITLEN     4U
+
+#define FLASH_SIZE_16M             0x01000000U
+#define FLASH_WINDOW_SIZE          0x04000000U	/* 1024 MMU entries */
+
+/* Offsets into the mapped FIT that differ in every address byte in use. */
+static const u32 s31_flash_probe_off[] = { 0x0, 0x1004, 0x10008, 0x2000c };
+
+static u32 s31_flash_size(void *chip)
+{
+	u32 cap = readl(chip) & 0xFFU;	/* device_id: JEDEC capacity byte */
+
+	if (cap < 0x10U || cap > 0x1AU)
+		return 0;
+	return 1U << cap;
+}
+
+void s31_spl_flash_map_above_16m(u32 vaddr, u32 paddr)
+{
+	void *chip = *(void **)rom_spiflash_legacy_data;
+	struct rom_spiflash_cache_rd rd = { .addr_bit_len = 32, .cmd_bit_len = 8 };
+	u32 ref[ARRAY_SIZE(s31_flash_probe_off)];
+	u32 o_ctrl, o_user, o_user1, o_user2, o_rdst, o_fctrl, o_misc;
+	u32 size, mode, i, bad = 0;
+
+	if (!chip)
+		return;
+	size = s31_flash_size(chip);
+	if (size > FLASH_WINDOW_SIZE)
+		size = FLASH_WINDOW_SIZE;
+	if (size <= FLASH_SIZE_16M || paddr >= size)
+		return;
+
+	if (s31_flash_is_qio) {
+		mode = ESP_ROM_SPIFLASH_QIO_MODE;
+		rd.cmd = FLASH_CMD_FASTRD_QIO_4B;
+		rd.dummy_bit_len = FLASH_QIO_DUMMY_BITLEN;
+	} else {
+		mode = ESP_ROM_SPIFLASH_DIO_MODE;
+		rd.cmd = FLASH_CMD_FASTRD_DIO_4B;
+		rd.dummy_bit_len = FLASH_DIO_DUMMY_BITLEN;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ref); i++)
+		ref[i] = readl((void *)(S31_FLASH_START + s31_flash_probe_off[i]));
+	o_ctrl	= readl((void *)SPI0_CTRL);
+	o_user	= readl((void *)SPI0_USER);
+	o_user1	= readl((void *)SPI0_USER1);
+	o_user2	= readl((void *)SPI0_USER2);
+	o_rdst	= readl((void *)SPI0_RD_STATUS);
+	o_fctrl	= readl((void *)SPI0_CACHE_FCTRL);
+	o_misc	= readl((void *)SPI0_MISC);
+
+	cache_disable_all();
+	esp_rom_spiflash_cache_mode_config(mode, &rd);
+	cache_enable_all();
+
+	for (i = 0; i < ARRAY_SIZE(ref); i++)
+		if (readl((void *)(S31_FLASH_START + s31_flash_probe_off[i])) != ref[i])
+			bad |= BIT(i);
+	if (bad) {
+		cache_disable_all();
+		writel(o_ctrl,  (void *)SPI0_CTRL);
+		writel(o_user,  (void *)SPI0_USER);
+		writel(o_user1, (void *)SPI0_USER1);
+		writel(o_user2, (void *)SPI0_USER2);
+		writel(o_rdst,  (void *)SPI0_RD_STATUS);
+		writel(o_fctrl, (void *)SPI0_CACHE_FCTRL);
+		writel(o_misc,  (void *)SPI0_MISC);
+		cache_enable_all();
+		printf("flash-4b: 4-byte read failed (0x%x), 16 MB mapped\n", bad);
+		return;
+	}
+
+	s31_spl_flash_map(vaddr, paddr, size - paddr);
+	printf("flash-4b: %u MB flash, 4-byte address reads, 0x%08x..0x%08x mapped\n",
+	       size >> 20, vaddr, vaddr + (size - paddr) - 1U);
 }

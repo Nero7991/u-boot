@@ -64,5 +64,26 @@ typedef void (*rom_pad_drv_fn_t)(u32 gpio, u32 drv);
 
 /* readmode argument to esp_rom_spiflash_config_readmode */
 #define ESP_ROM_SPIFLASH_QIO_MODE        0U
+#define ESP_ROM_SPIFLASH_DIO_MODE        2U
+
+/*
+ * Read command of the cache controller (SPIMEM0), as ESP-IDF's
+ * esp_rom_opiflash_spi0rd_t. With addr_bit_len 32 the ROM also sets
+ * CACHE_USR_ADDR_4BYTE, and for the two I/O modes it sends the mode byte
+ * as a separate 8-bit phase after the address.
+ */
+struct rom_spiflash_cache_rd {
+	u8 addr_bit_len;
+	u8 dummy_bit_len;
+	u16 cmd;
+	u8 cmd_bit_len;
+	u8 var_dummy_en;
+};
+
+typedef void (*rom_sf_cachemode_fn_t)(u32 mode,
+				      const struct rom_spiflash_cache_rd *rd);
+
+#define esp_rom_spiflash_cache_mode_config \
+	((rom_sf_cachemode_fn_t)0x2F80018CU)
 
 #endif /* __ESP32S31_ROM_H */
