@@ -18,9 +18,17 @@
 		bootargs = "earlycon=sbi console=ttyESP0";
 		stdout-path = "serial0:115200n8";
 
+		/*
+		 * OpenSBI's heap. 24 KiB: OpenSBI of esp32s31-zero/sram-heap
+		 * (no FDT PMU, 16-entry PMU event map) used about 17 KiB of
+		 * it at boot in the emulator. With two 8 KiB hart stacks the
+		 * firmware then ends at 0x2f02c000 and OpenSBI gives
+		 * 0x2f02c000..0x2f030000 to S-mode (the radio heap). Was
+		 * 0x7000 (firmware end 0x2f02f000, nothing given).
+		 */
 		opensbi-config {
 			compatible = "opensbi,config";
-			heap-size = <0x7000>;
+			heap-size = <0x6000>;
 		};
 	};
 
